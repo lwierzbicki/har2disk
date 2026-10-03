@@ -128,6 +128,10 @@ pytest tests/
 
 122 tests (96 unit, 26 integration). No extra dependencies beyond `pytest`.
 
+## License
+
+MIT — see [LICENSE](LICENSE).
+
 ## Development notes
 
 - Architecture and design decisions: see `CLAUDE.md`
