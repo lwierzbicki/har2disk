@@ -52,6 +52,44 @@ Single-script HAR extractor. Solid core: URL-to-path mapping, response/request e
 - [x] `_ts_from_started` fallback to wall-clock time — returns `None` now; caller warns to stderr when `--timestamp-duplicates` is active.
 - [x] `%` surviving into filenames after decode edge cases — added `%` to `ILLEGAL_CHARS`.
 - [x] No HAR structure validation — added explicit `log`/`log.entries` type checks with clear error messages.
+- [x] `--dry-run` always reported "Planned 0 file(s)." — count now incremented in dry-run mode and honors collision pre-checks.
+- [x] Invalid `--url-pattern` regex crashed with a traceback — now a clean ClickException at startup.
+- [x] Invalid `--status` patterns silently matched nothing — now validated at startup (`200`, `2xx`, `200-299`, ordered ranges).
+- [x] `-o .` / `-o /` with `--requests`/`--curl` crashed (`Path.with_name` ValueError) — now a clean error asking for a named output directory.
+- [x] Out-of-range ports (e.g. `:99999`) aborted the whole run — ports are validated safely and dropped when malformed.
+- [x] HTTP/2 pseudo-headers (`:authority`, `:method`) leaked into raw request output — skipped like in the curl writer.
+- [x] Malformed entries (non-dict entry/request/headers) crashed the run — blanket per-entry soft-fail with `[WARN]` to stderr.
+- [x] `--timestamp-duplicates` silently dropped long-filename entries (suffix pushed name past 255 bytes) — stems now pre-shrunk to fit.
+- [x] Skip/write warnings were gated behind `--verbose` — warnings now always go to stderr.
+- [x] Unpadded base64 bodies were silently dropped — lenient decoder handles missing padding and embedded whitespace.
+- [x] `--no-binary` missed `application/vnd.*` documents (docx/xlsx), gzip/bzip2/xz, jars, epub — extended heuristics with texty-suffix (`+json`/`+xml`/…) exceptions.
+- [x] `--host example.com` did not match `www.example.com`, and `--host host:port` never matched — filters are now www-stripped on both sides and accept host:port/URL forms.
+- [x] BOM-prefixed HAR files were rejected — read with `utf-8-sig`.
+- [x] `--mime 'text/html; charset=utf-8'` never matched — parameters are stripped from filter patterns too.
+- [x] HAR `status` given as string `"200"` failed `--status 200` — coerced with `int()`.
+- [x] curl export passed base64-encoded postData through undecoded, ignored params-only postData — now decoded/reconstructed.
+- [x] Invisible Unicode format chars (bidi overrides, zero-width spaces) survived into filenames — stripped in `filenamify`.
+- [x] No `--version` flag — added (`0.1.0`).
+- [x] `_MIME_TO_EXT` gaps (xhtml, gzip, csv, markdown, x-javascript, bmp/tiff/avif/heic, ttf/otf) — filled.
+- [x] Write-path errors raised uncaught tracebacks (unwritable outdir → `PermissionError`, broken symlink ancestor → `FileExistsError`, path over `PATH_MAX` → `OSError`) — mkdir/write handlers now catch all `OSError` and soft-fail per file.
+- [x] `--curl` dropped `-X GET` for GET-with-body requests, so `--data-raw` flipped the replay to POST — method is explicit whenever a body is present.
+- [x] NAME_MAX was enforced per character, not per byte — multibyte (CJK etc.) names >255 bytes hit `ENAMETOOLONG` and were lost in both default and `--timestamp-duplicates` modes — truncation is now byte-based (`_truncate_utf8`), including extension-appending and `_fit_stem`.
+- [x] `filenamify` truncation could leave a Windows-hostile trailing dot/space — tail is re-stripped after the byte cut.
+- [x] CRLF/NUL injection into `--requests` raw output from hostile HAR header/cookie values (request smuggling on replay) — `_sanitize_crlf` neutralizes CR/LF/NUL in method, version, path, header names/values, cookie names/values.
+- [x] Undecodable bodies (invalid base64, lone surrogates) were skipped silently — now a `[WARN]` distinguishes them from absent bodies (responses always; request bodies when `--requests`/`--curl` active).
+- [x] Exit code was 0 even when every write failed — any write-path failure now exits 1 with a stderr summary (`--dry-run` likewise when a planned file would collide).
+
+### Open items (2026-10 audit, not yet fixed)
+
+- [ ] **Symlinked directories inside the output tree are followed** — a pre-seeded `out/host -> /elsewhere` symlink redirects writes outside `outdir`. Relevant when extracting an untrusted HAR into an existing directory. Consider `lstat`-based refusal or a `--no-symlinks` mode; at minimum keep in the threat-model docs.
+- [ ] **`--host host:port` ignores the port when matching** — `_norm_host` strips it, so `--host example.com:8080` also matches `example.com:9090`. Decide: honor the port when supplied, or drop the "host:port accepted" wording entirely.
+- [ ] **Root URL maps to `<host>/_/index.html`** (and `_.json` etc.) via the `filenamify("") → "_"` empty-segment placeholder. Web-mirror convention would use `<host>/index.html`. May be TS-mirror-inherited — decide and document.
+- [ ] **No `Content-Length` synthesized for raw requests** when the HAR lacks it and a body is present — replay of such requests can hang/misparse. Synthesize when body present and CL/TE headers absent.
+- [ ] **No `--no-clobber` / overwrite warning** — re-running into an existing output tree silently overwrites previous files.
+- [ ] **Windows reserved names with extensions survive** (`con.html`) — the reserved-name check fires only on the bare segment before the extension is appended.
+- [ ] **`datetime.fromisoformat` version skew** — 3.11+ parses formats (basic ISO, long fractions) that 3.8–3.10 reject, so the same HAR can produce different timestamp-suffix fallbacks across Python versions. Normalize with a fixed parser if reproducibility matters.
+- [ ] **`--mime ''`** matches only entries with an empty mimeType (fnmatch quirk); `--status 600` is accepted but can never match.
+- [ ] **Same-microsecond collision counter ≥100** (`_100` suffix) exceeds the 255-byte reserve by one byte — pathological (needs 100+ identical timestamps in one bucket), degrades to a WARN + exit 1 rather than data corruption.
 
 ---
 
@@ -59,7 +97,7 @@ Single-script HAR extractor. Solid core: URL-to-path mapping, response/request e
 
 The test suite lives in `tests/`. All testable logic is in pure functions (no I/O side effects), making unit coverage straightforward. Integration tests use Click's `CliRunner` with a tmp directory — no subprocess needed.
 
-### Unit tests (`tests/test_unit.py`) — 96 tests, all passing
+### Unit tests (`tests/test_unit.py`) — 155 tests, all passing
 
 #### `filenamify()`
 - [x] Illegal chars (`<>:"/\\|?*`) are replaced with `_`
@@ -158,7 +196,24 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] `application/octet-stream`, `application/pdf`, `application/wasm` → True
 - [x] `text/html`, `text/javascript`, `application/json` → False
 
-### Integration tests (`tests/test_integration.py`) — 26 tests, all passing
+#### New helper coverage (post-audit)
+- [x] `_ancestor_is_file()` — direct/deep ancestor, no-collision, no-mutation, relative base
+- [x] `_fit_stem()` — truncation with reserve, last-component-only, never-empty
+- [x] `_b64decode_lenient()` — padded/unpadded/whitespace/invalid/empty (via `_response_bytes` + `_request_body_from_postdata`)
+- [x] `_norm_host()` — plain/www/uppercase/host:port/URL/empty
+- [x] `_safe_port()` — out-of-range port dropped (via `humanize_url_py` + `_raw_request_bytes`)
+- [x] `filenamify()` — bidi/zero-width/BOM format chars stripped
+- [x] `_mime_matches()` — pattern parameters stripped before matching
+- [x] `_MIME_TO_EXT` — xhtml, gzip, csv, markdown, x-javascript, bmp
+- [x] `_raw_request_bytes()` — HTTP/2 pseudo-headers skipped
+- [x] `_curl_command_bytes()` — base64 postData decoded, params postData reconstructed
+- [x] `filenamify()` — byte-based truncation (CJK ≤255 bytes, no mid-character splits, Windows-hostile trailing dot/space stripped after the cut)
+- [x] `_fit_stem()` — byte-based truncation with byte reserve
+- [x] `convert_entry_as_file_path_format()` — appended extension keeps the final name ≤255 bytes
+- [x] `_raw_request_bytes()` — CRLF/NUL sanitized in header values, cookie values, method, and httpVersion; URL path CRLF pinned (urlsplit already strips it)
+- [x] `_curl_command_bytes()` — GET-with-body keeps `-X GET` explicit next to `--data-raw`
+
+### Integration tests (`tests/test_integration.py`) — 69 tests, all passing
 
 Uses `click.testing.CliRunner` + `tmp_path` fixture. Each test builds a minimal in-memory HAR dict and writes it to a temp file.
 
@@ -171,16 +226,31 @@ Uses `click.testing.CliRunner` + `tmp_path` fixture. Each test builds a minimal 
 - [x] **`--curl`** — sibling `_curl` dir written with curl commands
 - [x] **`--status` filter** — 404 entry excluded when `--status 200`
 - [x] **`--mime` filter** — non-matching MIME entry excluded
-- [x] **`--host` filter** — off-host entry excluded
-- [x] **`--exclude-host`** — on-host entry excluded
-- [x] **`--url-pattern`** — regex non-match excluded
-- [x] **`--no-binary`** — `image/png` entry excluded
-- [x] **`--dry-run`** — reports count, writes nothing to disk
+- [x] **`--host` filter** — off-host entry excluded; www variants and `host:port` forms match
+- [x] **`--exclude-host`** — on-host entry excluded (www-aware)
+- [x] **`--url-pattern`** — regex non-match excluded; invalid regex → clean error
+- [x] **`--no-binary`** — `image/png`, docx, gzip excluded; HLS playlist kept
+- [x] **`--dry-run`** — accurate planned count, writes nothing, collision-aware
 - [x] **`--verbose`** — paths printed to stdout
 - [x] **Invalid HAR (no `log` key)** — exits with error message
 - [x] **Empty `entries` list** — prints "No entries found" and exits 0
 - [x] **Entry with no response body** — skipped silently
-- [x] **File/directory collision** — ancestor already a file → entry skipped with warning
+- [x] **File/directory collision** — ancestor already a file → entry skipped with warning (stderr, no `--verbose` needed)
+- [x] **Filter validation** — invalid `--status`/`--url-pattern` exit 1 with an error message
+- [x] **Sibling-dir guard** — `-o .`/`-o /` with `--requests`/`--curl` → clean error
+- [x] **BOM-prefixed HAR** — accepted
+- [x] **`--version`** — prints version, exit 0
+- [x] **Malformed entries** — non-dict entry/request/headers skipped with `[WARN]`, rest extracted
+- [x] **Out-of-range port** — entry extracted, port dropped
+- [x] **String status** — `"200"` matches `--status 200`
+- [x] **Unpadded base64 body** — decoded and written
+- [x] **Long names + `--timestamp-duplicates`** — all files written, names ≤ 255 chars
+- [x] **Undecodable bodies warn** — invalid base64 and lone-surrogate bodies emit `[WARN]`; absent bodies stay silent
+- [x] **Corrupt postData warns with `--requests`** — raw request still written (without body)
+- [x] **Exit codes** — all-writes-failed and partial-failure runs exit 1; dry-run exits 1 when a planned file would collide; clean runs stay 0
+- [x] **Crash-path regressions** — broken symlink ancestor, over-`PATH_MAX` deep path, unwritable outdir (skipped as root) all soft-fail with `[WARN]`, no traceback
+- [x] **Multibyte long names** — 200-char CJK segment written (≤255 bytes) in default and `--timestamp-duplicates` modes
+- [x] **Replay fidelity** — curl GET-with-body keeps its method end-to-end; raw requests carry no smuggled CRLF
 
 ---
 

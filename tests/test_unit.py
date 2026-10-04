@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
 from har2disk import (
+    _ancestor_is_file,
     _curl_command_bytes,
+    _fit_stem,
     _is_binary_mime,
     _mime_matches,
+    _norm_host,
     _raw_request_bytes,
     _request_body_from_postdata,
     _response_bytes,
@@ -71,6 +75,35 @@ class TestFilenamify:
     def test_slash_replaced(self):
         assert filenamify("foo/bar") == "foo_bar"
 
+    def test_bidi_override_char_stripped(self):
+        assert filenamify("x\u202e") == "x"
+
+    def test_zero_width_space_stripped(self):
+        assert filenamify("a\u200bb") == "ab"
+
+    def test_only_format_chars_becomes_underscore(self):
+        assert filenamify("\u200b") == "_"
+
+    def test_bom_char_stripped(self):
+        assert filenamify("\ufeffx") == "x"
+
+    def test_truncated_by_bytes_not_chars(self):
+        # 200 CJK chars = 600 UTF-8 bytes; NAME_MAX is 255 *bytes*
+        result = filenamify("例" * 200)
+        assert len(result.encode("utf-8")) <= 255
+        assert result == "例" * 85
+
+    def test_truncation_never_splits_multibyte_char(self):
+        result = filenamify("例" * 200 + "a")
+        assert result.encode("utf-8")  # must not raise on re-encode
+        assert result == "例" * 85
+
+    def test_truncation_strips_windows_hostile_tail(self):
+        # 'a'*254 + '.xyz' is 258 bytes; the 255-byte cut lands on the '.'
+        result = filenamify("a" * 254 + ".xyz")
+        assert len(result.encode("utf-8")) <= 255
+        assert not result.endswith(".")
+
 
 # ---------------------------------------------------------------------------
 # humanize_url_py
@@ -126,6 +159,10 @@ class TestHumanizeUrlPy:
     def test_no_host_uses_unknown(self):
         result = humanize_url_py("file:///local/path", remove_query=False)
         assert result.startswith("unknown-host")
+
+    def test_out_of_range_port_dropped_not_crash(self):
+        result = humanize_url_py("https://example.com:99999/path", remove_query=False)
+        assert result == "example.com/path"
 
 
 # ---------------------------------------------------------------------------
@@ -217,6 +254,39 @@ class TestConvertEntryAsFilePathFormat:
         result = convert_entry_as_file_path_format(_path_entry("https://example.com/data", "application/x-custom"))
         assert result.endswith(".bin")
 
+    def test_xhtml_gets_xhtml(self):
+        result = convert_entry_as_file_path_format(_path_entry("https://example.com/p", "application/xhtml+xml"))
+        assert result.endswith(".xhtml")
+
+    def test_gzip_gets_gz(self):
+        result = convert_entry_as_file_path_format(_path_entry("https://example.com/dl", "application/gzip"))
+        assert result.endswith(".gz")
+
+    def test_csv_gets_csv(self):
+        result = convert_entry_as_file_path_format(_path_entry("https://example.com/export", "text/csv"))
+        assert result.endswith(".csv")
+
+    def test_markdown_gets_md(self):
+        result = convert_entry_as_file_path_format(_path_entry("https://example.com/readme", "text/markdown"))
+        assert result.endswith(".md")
+
+    def test_x_javascript_gets_js(self):
+        result = convert_entry_as_file_path_format(_path_entry("https://example.com/bundle", "application/x-javascript"))
+        assert result.endswith(".js")
+
+    def test_long_multibyte_name_with_ext_fits_255_bytes(self):
+        # filenamify caps the segment at 255 bytes; the appended '.json'
+        # must not push it past NAME_MAX
+        url = "https://example.com/" + "例" * 200
+        result = convert_entry_as_file_path_format(_path_entry(url, "application/json"))
+        last = result.split("/")[-1]
+        assert len(last.encode("utf-8")) <= 255
+        assert last.endswith(".json")
+
+    def test_bmp_gets_bmp(self):
+        result = convert_entry_as_file_path_format(_path_entry("https://example.com/img", "image/bmp"))
+        assert result.endswith(".bmp")
+
     def test_existing_extension_not_modified(self):
         result = convert_entry_as_file_path_format(_path_entry("https://example.com/style.css", "text/css"))
         assert result.endswith("style.css")
@@ -264,6 +334,14 @@ class TestResponseBytes:
         entry = {"response": {"content": {"text": "!!!notbase64!!!", "encoding": "base64"}}}
         assert _response_bytes(entry) is None
 
+    def test_unpadded_base64_decoded(self):
+        entry = {"response": {"content": {"text": "aGVsbG8", "encoding": "base64"}}}
+        assert _response_bytes(entry) == b"hello"
+
+    def test_base64_with_embedded_whitespace_decoded(self):
+        entry = {"response": {"content": {"text": "aGVs\nbG8=", "encoding": "base64"}}}
+        assert _response_bytes(entry) == b"hello"
+
 
 # ---------------------------------------------------------------------------
 # _request_body_from_postdata
@@ -277,6 +355,10 @@ class TestRequestBodyFromPostdata:
         data = b"binary\x00data"
         pd = {"text": base64.b64encode(data).decode(), "encoding": "base64"}
         assert _request_body_from_postdata(pd) == data
+
+    def test_text_base64_unpadded(self):
+        pd = {"text": "aGVsbG8", "encoding": "base64"}
+        assert _request_body_from_postdata(pd) == b"hello"
 
     def test_params_list(self):
         pd = {"params": [{"name": "a", "value": "1"}, {"name": "b", "value": "2"}]}
@@ -366,6 +448,74 @@ class TestRawRequestBytes:
         entry = {"request": {"method": "GET", "url": "", "headers": [], "cookies": []}}
         assert _raw_request_bytes(entry) is None
 
+    def test_pseudo_headers_skipped(self):
+        entry = _raw_entry(
+            "https://example.com/path",
+            headers=[
+                {"name": ":method", "value": "GET"},
+                {"name": ":authority", "value": "example.com"},
+                {"name": "user-agent", "value": "UA"},
+            ],
+        )
+        text = self._text(entry)
+        assert ":authority" not in text
+        assert ":method" not in text
+        assert "Host: example.com\r\n" in text
+
+    def test_out_of_range_port_omitted_from_host(self):
+        text = self._text(_raw_entry("https://example.com:99999/path"))
+        assert "Host: example.com\r\n" in text
+        assert "99999" not in text
+
+    def test_crlf_in_header_value_neutralized(self):
+        # a hostile HAR must not smuggle extra header lines into raw output
+        entry = _raw_entry(
+            "https://example.com/path",
+            headers=[{"name": "X-Evil", "value": "y\r\nInjected: 1"}],
+        )
+        text = self._text(entry)
+        assert "\r\nInjected" not in text
+        assert "X-Evil: y  Injected: 1" in text
+
+    def test_crlf_in_cookie_value_neutralized(self):
+        entry = _raw_entry(
+            "https://example.com/path",
+            cookies=[{"name": "session", "value": "abc\r\nSmuggled: 2"}],
+        )
+        text = self._text(entry)
+        assert "\r\nSmuggled" not in text
+        assert "Smuggled: 2" in text
+
+    def test_crlf_in_url_path_neutralized(self):
+        # urlsplit already drops raw \r/\n from URLs; the request line must
+        # stay single-line regardless of which layer got there first
+        text = self._text(_raw_entry("https://example.com/a\r\nSmuggled: 3"))
+        assert text.split("\r\n", 1)[0] == "GET /aSmuggled: 3 HTTP/1.1"
+        assert "\r\nSmuggled" not in text
+
+    def test_nul_in_header_value_neutralized(self):
+        entry = _raw_entry(
+            "https://example.com/path",
+            headers=[{"name": "X", "value": "a\x00b"}],
+        )
+        assert "\x00" not in self._text(entry)
+
+    def test_crlf_in_method_and_version_neutralized(self):
+        entry = {
+            "request": {
+                "method": "GET\r\nX-Smuggled: 4",
+                "url": "https://example.com/path",
+                "httpVersion": "HTTP/1.1\r\nX-Smuggled: 5",
+                "headers": [],
+            }
+        }
+        text = self._text(entry)
+        assert "\r\nX-Smuggled" not in text
+        assert "\r\nX-SMUGGLED" not in text
+        # method goes through .upper(), version does not
+        assert "X-SMUGGLED: 4" in text
+        assert "X-Smuggled: 5" in text
+
 
 # ---------------------------------------------------------------------------
 # _curl_command_bytes
@@ -422,6 +572,34 @@ class TestCurlCommandBytes:
         cmd = self._cmd(entry)
         assert "--data-raw" in cmd
         assert "foo=bar" in cmd
+
+    def test_base64_postdata_decoded(self):
+        entry = _curl_entry(
+            "https://example.com/submit",
+            method="POST",
+            postdata={"text": base64.b64encode(b"foo=bar").decode(), "encoding": "base64"},
+        )
+        cmd = self._cmd(entry)
+        assert "foo=bar" in cmd
+        assert "Zm9vPWJhcg==" not in cmd
+
+    def test_params_postdata_included(self):
+        entry = _curl_entry(
+            "https://example.com/submit",
+            method="POST",
+            postdata={"params": [{"name": "a", "value": "1"}]},
+        )
+        cmd = self._cmd(entry)
+        assert "--data-raw" in cmd
+        assert "a=1" in cmd
+
+    def test_get_with_body_keeps_get_explicit(self):
+        # --data-raw alone flips curl's default method to POST;
+        # a GET-with-body request must keep its method
+        entry = _curl_entry("https://example.com/x", method="GET", postdata={"text": "a=b"})
+        cmd = self._cmd(entry).replace(" \\\n  ", " ")  # flatten line continuations
+        assert "-X GET" in cmd
+        assert "--data-raw" in cmd
 
     def test_missing_url_returns_none(self):
         entry = {"request": {"method": "GET", "url": "", "headers": []}}
@@ -490,6 +668,33 @@ class TestMimeMatches:
     def test_no_match(self):
         assert not _mime_matches("text/html", ("application/json",))
 
+    def test_pattern_with_params_matches_base(self):
+        assert _mime_matches("text/html", ("text/html; charset=utf-8",))
+
+
+# ---------------------------------------------------------------------------
+# _norm_host
+# ---------------------------------------------------------------------------
+
+class TestNormHost:
+    def test_plain_host(self):
+        assert _norm_host("example.com") == "example.com"
+
+    def test_www_stripped(self):
+        assert _norm_host("www.example.com") == "example.com"
+
+    def test_uppercase_lowered(self):
+        assert _norm_host("Example.COM") == "example.com"
+
+    def test_host_port_form(self):
+        assert _norm_host("example.com:8443") == "example.com"
+
+    def test_full_url(self):
+        assert _norm_host("https://www.example.com/x") == "example.com"
+
+    def test_empty(self):
+        assert _norm_host("") == ""
+
 
 # ---------------------------------------------------------------------------
 # _is_binary_mime
@@ -528,3 +733,112 @@ class TestIsBinaryMime:
 
     def test_application_json_not_binary(self):
         assert not _is_binary_mime("application/json")
+
+    def test_docx_binary(self):
+        assert _is_binary_mime("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+    def test_xls_binary(self):
+        assert _is_binary_mime("application/vnd.ms-excel")
+
+    def test_gzip_binary(self):
+        assert _is_binary_mime("application/gzip")
+
+    def test_bzip2_binary(self):
+        assert _is_binary_mime("application/x-bzip2")
+
+    def test_msword_binary(self):
+        assert _is_binary_mime("application/msword")
+
+    def test_jar_binary(self):
+        assert _is_binary_mime("application/java-archive")
+
+    def test_epub_binary(self):
+        assert _is_binary_mime("application/epub+zip")
+
+    def test_model_prefix_binary(self):
+        assert _is_binary_mime("model/gltf-binary")
+
+    def test_vnd_json_suffix_not_binary(self):
+        assert not _is_binary_mime("application/vnd.api+json")
+
+    def test_vnd_xml_suffix_not_binary(self):
+        assert not _is_binary_mime("application/vnd.atom+xml")
+
+    def test_hls_playlist_not_binary(self):
+        assert not _is_binary_mime("application/vnd.apple.mpegurl")
+
+    def test_params_stripped_before_binary_check(self):
+        assert _is_binary_mime("image/png; charset=binary")
+
+
+# ---------------------------------------------------------------------------
+# _ancestor_is_file
+# ---------------------------------------------------------------------------
+
+class TestAncestorIsFile:
+    def test_direct_parent_is_file(self, tmp_path):
+        base = tmp_path / "out"
+        base.mkdir()
+        (base / "f.txt").write_text("x", encoding="utf-8")
+        assert _ancestor_is_file(base / "f.txt" / "child", base)
+
+    def test_deep_ancestor_is_file(self, tmp_path):
+        base = tmp_path / "out"
+        base.mkdir()
+        (base / "a").mkdir()
+        (base / "a" / "blocker.txt").write_text("x", encoding="utf-8")
+        assert _ancestor_is_file(base / "a" / "blocker.txt" / "b" / "c.txt", base)
+
+    def test_no_collision_when_dirs(self, tmp_path):
+        base = tmp_path / "out"
+        (base / "a" / "b").mkdir(parents=True)
+        assert not _ancestor_is_file(base / "a" / "b" / "c.txt", base)
+
+    def test_no_collision_when_nothing_exists(self, tmp_path):
+        base = tmp_path / "out"
+        assert not _ancestor_is_file(base / "a" / "b" / "c.txt", base)
+
+    def test_does_not_create_directories(self, tmp_path):
+        base = tmp_path / "out"
+        base.mkdir()
+        _ancestor_is_file(base / "a" / "b" / "c.txt", base)
+        assert list(base.iterdir()) == []
+
+    def test_relative_base_dir(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        base = Path("out")
+        base.mkdir()
+        (base / "f.txt").write_text("x", encoding="utf-8")
+        assert _ancestor_is_file(Path("out") / "f.txt" / "child", base)
+
+
+# ---------------------------------------------------------------------------
+# _fit_stem
+# ---------------------------------------------------------------------------
+
+class TestFitStem:
+    def test_short_stem_unchanged(self):
+        assert _fit_stem("a.com/x", reserve=25) == "a.com/x"
+
+    def test_long_component_truncated(self):
+        result = _fit_stem("a.com/" + "a" * 300, reserve=25)
+        assert result == "a.com/" + "a" * 230
+
+    def test_only_last_component_truncated(self):
+        result = _fit_stem("a.com/b" * 2 + "/" + "c" * 300, reserve=25)
+        assert result.startswith("a.com/ba.com/b/")
+        assert result.endswith("c" * 230)
+
+    def test_never_returns_empty_component(self):
+        result = _fit_stem("a.com/" + "." * 300, reserve=25)
+        assert result == "a.com/_"
+
+    def test_huge_reserve_clamps(self):
+        result = _fit_stem("a.com/" + "a" * 300, reserve=500)
+        assert result == "a.com/a"
+
+    def test_truncates_by_bytes(self):
+        # 100 CJK chars = 300 UTF-8 bytes; must fit 255 - 24 = 231 bytes
+        result = _fit_stem("a.com/" + "例" * 100, reserve=24)
+        last = result.split("/")[-1]
+        assert len(last.encode("utf-8")) <= 255 - 24
