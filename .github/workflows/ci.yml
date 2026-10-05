@@ -11,13 +11,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: pip install -r requirements-dev.txt
-      - name: Run tests
-        run: pytest tests/ -v
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Format check
+        run: ruff format --check src/ tests/
+      - name: Lint
+        run: ruff check src/ tests/
+      - name: Typecheck
+        run: mypy src/har2disk/
+      - name: Test
+        run: pytest tests/ -q

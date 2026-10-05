@@ -8,29 +8,27 @@ Pull a HAR capture from Chrome DevTools, Burp Suite, Caido, or any other proxy a
 
 ## Requirements
 
-- Python 3.8+ (the code targets 3.8; CI exercises 3.9–3.14 — see Development notes)
-- `click` (`pip install click`)
-- `pytest` for tests (`pip install pytest`)
+- Python 3.11+
+- `click>=8.1` (the only runtime dependency)
 
 ## Installation
 
+As a package (puts a `har2disk` command on your PATH):
+
 ```bash
-git clone https://github.com/lwierzbicki/har2disk.git
-cd har2disk
-pip install click
-python har2disk.py --help
+pip install .
 ```
 
-Or install dependencies from the requirements file:
+For development (editable install with test/lint/type tooling):
 
 ```bash
-pip install -r requirements.txt
+pip install -e ".[dev]"   # or: make setup
 ```
 
 ## Usage
 
 ```
-python har2disk.py -i <file.har> -o <outdir> [options]
+har2disk -i <file.har> -o <outdir> [options]
 ```
 
 ### Options
@@ -57,12 +55,12 @@ python har2disk.py -i <file.har> -o <outdir> [options]
 
 Extract all responses:
 ```bash
-python har2disk.py -i session.har -o out/
+har2disk -i session.har -o out/
 ```
 
 Extract only successful JSON API responses, skipping third-party CDN noise:
 ```bash
-python har2disk.py -i session.har -o out/ \
+har2disk -i session.har -o out/ \
   --status 2xx \
   --mime 'application/json' \
   --exclude-host cdn.example.com \
@@ -71,7 +69,7 @@ python har2disk.py -i session.har -o out/ \
 
 Extract JS and HTML for a specific host, keep all versions of duplicate paths:
 ```bash
-python har2disk.py -i session.har -o out/ \
+har2disk -i session.har -o out/ \
   --host app.example.com \
   --mime 'text/javascript' \
   --mime 'text/html' \
@@ -80,14 +78,14 @@ python har2disk.py -i session.har -o out/ \
 
 Extract responses and matching curl commands for URLs containing `/api/`:
 ```bash
-python har2disk.py -i session.har -o out/ \
+har2disk -i session.har -o out/ \
   --url-pattern '/api/' \
   --curl
 ```
 
 Preview what would be written without touching disk:
 ```bash
-python har2disk.py -i session.har -o out/ --dry-run --verbose
+har2disk -i session.har -o out/ --dry-run --verbose
 ```
 
 ## Output structure
@@ -140,14 +138,27 @@ With `--timestamp-duplicates`, all entries are kept. Each filename gets a `_YYYY
 - `--dry-run` counts reflect what would actually be written, including collision skips
 - base64 response/request bodies are decoded leniently (missing padding and embedded whitespace tolerated)
 
+## Development
+
+Source lives under `src/har2disk/` — `core.py` (pure extraction logic) and
+`cli.py` (the `click` entry point). Common tasks run through the `Makefile`:
+
+```bash
+make setup      # venv + editable install with dev extras
+make format     # ruff format + ruff check --fix
+make lint       # ruff check
+make typecheck  # mypy --strict
+make test       # pytest with coverage
+make build      # sdist + wheel
+```
+
 ## Tests
 
 ```bash
-pip install -r requirements-dev.txt
-pytest tests/
+make test       # or: pytest
 ```
 
-224 tests (155 unit, 69 integration). No extra dependencies beyond `pytest`.
+224 tests (155 unit, 69 integration), coverage ≥ 80% on core logic.
 
 ## License
 
@@ -155,6 +166,6 @@ MIT — see [LICENSE](LICENSE).
 
 ## Development notes
 
-- Architecture and design decisions: see `CLAUDE.md`
+- Architecture and design decisions: see `NOTES.md`
 - Roadmap and known limitations: see `TODO.md`
-- CI runs the test suite on Python 3.9–3.14 via GitHub Actions (the code targets 3.8+, but 3.8 is end-of-life and no longer exercised)
+- CI runs the suite on Python 3.11–3.13 via GitHub Actions

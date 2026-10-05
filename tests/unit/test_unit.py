@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -23,10 +23,13 @@ from har2disk import (
     humanize_url_py,
 )
 
+pytestmark = pytest.mark.unit
+
 
 # ---------------------------------------------------------------------------
 # filenamify
 # ---------------------------------------------------------------------------
+
 
 class TestFilenamify:
     def test_illegal_chars_replaced(self):
@@ -109,6 +112,7 @@ class TestFilenamify:
 # humanize_url_py
 # ---------------------------------------------------------------------------
 
+
 class TestHumanizeUrlPy:
     def test_strips_www(self):
         result = humanize_url_py("https://www.example.com/path", remove_query=False)
@@ -169,12 +173,13 @@ class TestHumanizeUrlPy:
 # _ts_from_started
 # ---------------------------------------------------------------------------
 
+
 class TestTsFromStarted:
     def test_iso8601_z_suffix(self):
         dt = _ts_from_started("2024-01-15T12:30:00Z")
         assert dt is not None
         assert dt.year == 2024
-        assert dt.tzinfo == timezone.utc
+        assert dt.tzinfo == UTC
 
     def test_iso8601_utc_offset(self):
         dt = _ts_from_started("2024-01-15T12:30:00+00:00")
@@ -184,7 +189,7 @@ class TestTsFromStarted:
     def test_iso8601_no_timezone_treated_as_utc(self):
         dt = _ts_from_started("2024-01-15T12:30:00")
         assert dt is not None
-        assert dt.tzinfo == timezone.utc
+        assert dt.tzinfo == UTC
 
     def test_iso8601_subsecond(self):
         dt = _ts_from_started("2024-01-15T12:30:00.123456Z")
@@ -195,7 +200,7 @@ class TestTsFromStarted:
         dt = _ts_from_started("2024-01-15T14:30:00+02:00")
         assert dt is not None
         assert dt.hour == 12
-        assert dt.tzinfo == timezone.utc
+        assert dt.tzinfo == UTC
 
     def test_large_epoch_int_milliseconds(self):
         # 2024-01-15T00:00:00Z = 1705276800000 ms
@@ -212,7 +217,7 @@ class TestTsFromStarted:
         assert dt.year == 2024
 
     def test_datetime_instance_passthrough(self):
-        original = datetime(2024, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
+        original = datetime(2024, 1, 15, 12, 0, 0, tzinfo=UTC)
         dt = _ts_from_started(original)
         assert dt == original
 
@@ -230,6 +235,7 @@ class TestTsFromStarted:
 # convert_entry_as_file_path_format
 # ---------------------------------------------------------------------------
 
+
 def _path_entry(url: str, mime: str) -> dict:
     return {
         "request": {"url": url},
@@ -239,39 +245,57 @@ def _path_entry(url: str, mime: str) -> dict:
 
 class TestConvertEntryAsFilePathFormat:
     def test_html_no_ext_gets_index(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/about", "text/html"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/about", "text/html")
+        )
         assert result.endswith("/index.html")
 
     def test_json_no_ext_gets_json(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/api/data", "application/json"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/api/data", "application/json")
+        )
         assert result.endswith(".json")
 
     def test_js_no_ext_gets_js(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/bundle", "text/javascript"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/bundle", "text/javascript")
+        )
         assert result.endswith(".js")
 
     def test_unknown_mime_gets_bin(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/data", "application/x-custom"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/data", "application/x-custom")
+        )
         assert result.endswith(".bin")
 
     def test_xhtml_gets_xhtml(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/p", "application/xhtml+xml"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/p", "application/xhtml+xml")
+        )
         assert result.endswith(".xhtml")
 
     def test_gzip_gets_gz(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/dl", "application/gzip"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/dl", "application/gzip")
+        )
         assert result.endswith(".gz")
 
     def test_csv_gets_csv(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/export", "text/csv"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/export", "text/csv")
+        )
         assert result.endswith(".csv")
 
     def test_markdown_gets_md(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/readme", "text/markdown"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/readme", "text/markdown")
+        )
         assert result.endswith(".md")
 
     def test_x_javascript_gets_js(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/bundle", "application/x-javascript"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/bundle", "application/x-javascript")
+        )
         assert result.endswith(".js")
 
     def test_long_multibyte_name_with_ext_fits_255_bytes(self):
@@ -284,11 +308,15 @@ class TestConvertEntryAsFilePathFormat:
         assert last.endswith(".json")
 
     def test_bmp_gets_bmp(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/img", "image/bmp"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/img", "image/bmp")
+        )
         assert result.endswith(".bmp")
 
     def test_existing_extension_not_modified(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://example.com/style.css", "text/css"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://example.com/style.css", "text/css")
+        )
         assert result.endswith("style.css")
         assert "style.css.css" not in result
 
@@ -307,7 +335,9 @@ class TestConvertEntryAsFilePathFormat:
         assert "q=test" not in result
 
     def test_www_stripped_from_host(self):
-        result = convert_entry_as_file_path_format(_path_entry("https://www.example.com/path.js", "text/javascript"))
+        result = convert_entry_as_file_path_format(
+            _path_entry("https://www.example.com/path.js", "text/javascript")
+        )
         assert not result.startswith("www.")
         assert "example.com" in result
 
@@ -316,6 +346,7 @@ class TestConvertEntryAsFilePathFormat:
 # _response_bytes
 # ---------------------------------------------------------------------------
 
+
 class TestResponseBytes:
     def test_plain_text(self):
         entry = {"response": {"content": {"text": "hello world"}}}
@@ -323,7 +354,9 @@ class TestResponseBytes:
 
     def test_base64_encoded(self):
         data = b"\x00\x01\x02\x03"
-        entry = {"response": {"content": {"text": base64.b64encode(data).decode(), "encoding": "base64"}}}
+        entry = {
+            "response": {"content": {"text": base64.b64encode(data).decode(), "encoding": "base64"}}
+        }
         assert _response_bytes(entry) == data
 
     def test_missing_text_returns_none(self):
@@ -346,6 +379,7 @@ class TestResponseBytes:
 # ---------------------------------------------------------------------------
 # _request_body_from_postdata
 # ---------------------------------------------------------------------------
+
 
 class TestRequestBodyFromPostdata:
     def test_text_field(self):
@@ -374,6 +408,7 @@ class TestRequestBodyFromPostdata:
 # ---------------------------------------------------------------------------
 # _raw_request_bytes
 # ---------------------------------------------------------------------------
+
 
 def _raw_entry(url, method="GET", headers=None, cookies=None, postdata=None):
     entry = {
@@ -521,6 +556,7 @@ class TestRawRequestBytes:
 # _curl_command_bytes
 # ---------------------------------------------------------------------------
 
+
 def _curl_entry(url, method="GET", headers=None, postdata=None):
     entry = {"request": {"method": method, "url": url, "headers": headers or []}}
     if postdata is not None:
@@ -610,6 +646,7 @@ class TestCurlCommandBytes:
 # _status_matches
 # ---------------------------------------------------------------------------
 
+
 class TestStatusMatches:
     def test_exact_match(self):
         assert _status_matches(200, ("200",))
@@ -655,6 +692,7 @@ class TestStatusMatches:
 # _mime_matches
 # ---------------------------------------------------------------------------
 
+
 class TestMimeMatches:
     def test_exact_match(self):
         assert _mime_matches("application/json", ("application/json",))
@@ -675,6 +713,7 @@ class TestMimeMatches:
 # ---------------------------------------------------------------------------
 # _norm_host
 # ---------------------------------------------------------------------------
+
 
 class TestNormHost:
     def test_plain_host(self):
@@ -699,6 +738,7 @@ class TestNormHost:
 # ---------------------------------------------------------------------------
 # _is_binary_mime
 # ---------------------------------------------------------------------------
+
 
 class TestIsBinaryMime:
     def test_image_png(self):
@@ -735,7 +775,9 @@ class TestIsBinaryMime:
         assert not _is_binary_mime("application/json")
 
     def test_docx_binary(self):
-        assert _is_binary_mime("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        assert _is_binary_mime(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
 
     def test_xls_binary(self):
         assert _is_binary_mime("application/vnd.ms-excel")
@@ -774,6 +816,7 @@ class TestIsBinaryMime:
 # ---------------------------------------------------------------------------
 # _ancestor_is_file
 # ---------------------------------------------------------------------------
+
 
 class TestAncestorIsFile:
     def test_direct_parent_is_file(self, tmp_path):
@@ -815,6 +858,7 @@ class TestAncestorIsFile:
 # ---------------------------------------------------------------------------
 # _fit_stem
 # ---------------------------------------------------------------------------
+
 
 class TestFitStem:
     def test_short_stem_unchanged(self):

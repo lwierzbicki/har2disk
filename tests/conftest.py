@@ -1,4 +1,8 @@
-import sys
-from pathlib import Path
+"""Shared pytest configuration. Tests are offline — no live network I/O.
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+Each test builds a minimal in-memory HAR and writes it to ``tmp_path``; the
+package is imported from the editable install (``pip install -e ".[dev]"``), so
+no ``sys.path`` manipulation is needed.
+"""
+
+from __future__ import annotations

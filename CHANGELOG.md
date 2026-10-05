@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to this project are documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.3.0] - 2026-10-05
+
+Project structure migrated onto the shared pentest-tools baseline. No change to
+extraction behavior — the files written, warnings, and exit codes are identical
+to 0.2.0 for the same HAR input.
+
+### Changed
+- **Breaking:** minimum Python raised to 3.11 (was 3.8). Dropped 3.8–3.10.
+- Moved the single-file script to a `src/har2disk/` package: `core.py` (pure
+  extraction logic plus the `extract_har_to_disk` orchestration) and `cli.py`
+  (the `click` entry point). The public `har2disk` command is unchanged; the
+  importable function names are unchanged.
+- Installs as a `har2disk` console command via `pip install .` instead of being
+  run as `python har2disk.py`.
+- Tests split into `tests/unit/` and `tests/integration/`.
+
+### Added
+- `pyproject.toml` with full metadata, `ruff` (lint/format) and `mypy --strict`
+  configuration; `core.py` and `cli.py` are now fully type-annotated.
+- `Makefile` (`setup`/`format`/`lint`/`typecheck`/`test`/`build`), release
+  workflow (PyPI Trusted Publishing), `CONTRIBUTING.md`, `SECURITY.md`, and this
+  changelog. CI matrix is now 3.11–3.13 with a `ruff format --check` gate.
+
+### Removed
+- `requirements.txt` / `requirements-dev.txt` — dependencies now live in
+  `pyproject.toml` (`[project.optional-dependencies] dev`).
+
+## [0.2.0] and earlier
+
+Pre-dates this changelog. Single-file `har2disk.py`; see the git history for the
+extraction-hardening and full-audit fixes.

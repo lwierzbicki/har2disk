@@ -2,7 +2,7 @@
 
 ## Current State
 
-Single-script HAR extractor. Solid core: URL-to-path mapping, response/request extraction, duplicate handling, Windows-safe filenames. No filtering beyond what the caller selects post-extraction.
+`src/har2disk/` package (`core.py` + `cli.py`) on the shared pentest-tools baseline, Python 3.11+. Solid core: URL-to-path mapping, response/request extraction, duplicate handling, Windows-safe filenames, filtering (`--status`/`--mime`/`--host`/`--exclude-host`/`--url-pattern`/`--no-binary`), raw-request and curl export.
 
 ---
 
@@ -97,7 +97,7 @@ Single-script HAR extractor. Solid core: URL-to-path mapping, response/request e
 
 The test suite lives in `tests/`. All testable logic is in pure functions (no I/O side effects), making unit coverage straightforward. Integration tests use Click's `CliRunner` with a tmp directory — no subprocess needed.
 
-### Unit tests (`tests/test_unit.py`) — 155 tests, all passing
+### Unit tests (`tests/unit/test_unit.py`) — 155 tests, all passing
 
 #### `filenamify()`
 - [x] Illegal chars (`<>:"/\\|?*`) are replaced with `_`
@@ -213,7 +213,7 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] `_raw_request_bytes()` — CRLF/NUL sanitized in header values, cookie values, method, and httpVersion; URL path CRLF pinned (urlsplit already strips it)
 - [x] `_curl_command_bytes()` — GET-with-body keeps `-X GET` explicit next to `--data-raw`
 
-### Integration tests (`tests/test_integration.py`) — 69 tests, all passing
+### Integration tests (`tests/integration/test_integration.py`) — 69 tests, all passing
 
 Uses `click.testing.CliRunner` + `tmp_path` fixture. Each test builds a minimal in-memory HAR dict and writes it to a temp file.
 
