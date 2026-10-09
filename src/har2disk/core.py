@@ -558,10 +558,14 @@ def _is_binary_mime(mime: str) -> bool:
 
 def _curl_command_bytes(entry: Entry) -> bytes | None:
     req = entry.get("request") or {}
-    url = (req.get("url") or "").strip()
+    # shlex.quote makes the command shell-safe, but curl passes -X and -H
+    # values through verbatim and splits embedded CR/LF into extra request
+    # lines on the wire — so every HAR-sourced field needs the same
+    # _sanitize_crlf neutralization as the raw-request path.
+    url = _sanitize_crlf(req.get("url") or "").strip()
     if not url:
         return None
-    method = (req.get("method") or "GET").upper()
+    method = _sanitize_crlf(req.get("method") or "GET").upper()
     body: bytes | None = None
     pd = req.get("postData")
     if isinstance(pd, dict) and (pd.get("text") or pd.get("params")):
@@ -573,10 +577,10 @@ def _curl_command_bytes(entry: Entry) -> bytes | None:
         parts += ["-X", shlex.quote(method)]
     parts.append(shlex.quote(url))
     for h in req.get("headers") or []:
-        name = (h.get("name") or "").strip()
+        name = _sanitize_crlf(h.get("name") or "").strip()
         if not name or name.startswith(":"):
             continue
-        value = "" if h.get("value") is None else str(h["value"])
+        value = _sanitize_crlf("" if h.get("value") is None else h.get("value"))
         parts += ["-H", shlex.quote(f"{name}: {value}")]
     if body is not None:
         parts += ["--data-raw", shlex.quote(body.decode("utf-8", errors="replace"))]

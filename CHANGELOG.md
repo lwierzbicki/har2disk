@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Security:** `--curl` output no longer passes hostile CR/LF/NUL through to
+  the emitted command. `shlex.quote` made the command shell-safe, but curl
+  passes `-X` and `-H` values through verbatim and splits embedded CR/LF into
+  extra request lines on the wire — a hostile HAR could inject arbitrary
+  headers or request-line content when a generated command was executed.
+  Method, URL, and header names/values in `--curl` output are now sanitized
+  with the same `_sanitize_crlf` defense the `--requests` path already had.
+  Valid header values (which never contain CR/LF) are emitted unchanged.
+
 ## [0.3.0] - 2026-10-05
 
 Project structure migrated onto the shared pentest-tools baseline. No change to

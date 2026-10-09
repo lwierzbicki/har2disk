@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from har2disk import (
     filenamify,
     humanize_url_py,
 )
+from har2disk.core import _entry_desc, _postdata_body_is_corrupt, _response_body_undecodable
 
 pytestmark = pytest.mark.unit
 
@@ -230,6 +232,14 @@ class TestTsFromStarted:
     def test_empty_string(self):
         assert _ts_from_started("") is None
 
+    def test_numeric_overflow_returns_none(self):
+        # epoch far outside the datetime range -> OSError/OverflowError/ValueError
+        assert _ts_from_started(1e30) is None
+        assert _ts_from_started(-1e30) is None
+
+    def test_numeric_nan_returns_none(self):
+        assert _ts_from_started(float("nan")) is None
+
 
 # ---------------------------------------------------------------------------
 # convert_entry_as_file_path_format
@@ -375,6 +385,22 @@ class TestResponseBytes:
         entry = {"response": {"content": {"text": "aGVs\nbG8=", "encoding": "base64"}}}
         assert _response_bytes(entry) == b"hello"
 
+    def test_empty_base64_text_returns_none(self):
+        # base64 of an empty body decodes to nothing — treated as absent
+        entry = {"response": {"content": {"text": "", "encoding": "base64"}}}
+        assert _response_bytes(entry) is None
+
+    def test_impossible_base64_length_returns_none(self):
+        # len % 4 == 1 can never be valid base64, even with padding
+        entry = {"response": {"content": {"text": "a", "encoding": "base64"}}}
+        assert _response_bytes(entry) is None
+
+    def test_non_dict_content_undecodable_false(self):
+        # defensive: a non-dict content must read as "not undecodable",
+        # never raise
+        assert _response_body_undecodable({"response": {"content": "x"}}) is False
+        assert _response_body_undecodable({"response": {}}) is False
+
 
 # ---------------------------------------------------------------------------
 # _request_body_from_postdata
@@ -403,6 +429,22 @@ class TestRequestBodyFromPostdata:
 
     def test_neither_text_nor_params(self):
         assert _request_body_from_postdata({}) is None
+
+    def test_lone_surrogate_text_returns_none(self):
+        # JSON can carry lone surrogates; they cannot be encoded as UTF-8
+        assert _request_body_from_postdata({"text": "a\ud800b"}) is None
+
+    def test_lone_surrogate_param_returns_none(self):
+        pd = {"params": [{"name": "a\ud800", "value": "1"}]}
+        assert _request_body_from_postdata(pd) is None
+
+    def test_postdata_corruption_detection_type_tolerant(self):
+        # defensive: non-dict request/postData must read as "not corrupt",
+        # never raise
+        assert _postdata_body_is_corrupt({"request": "not-a-dict"}) is False
+        assert _postdata_body_is_corrupt({"request": {"postData": "not-a-dict"}}) is False
+        # postData present but yielding no body at all is absent, not corrupt
+        assert _postdata_body_is_corrupt({"request": {"postData": {}}}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -478,6 +520,11 @@ class TestRawRequestBytes:
     def test_non_default_port_in_host(self):
         text = self._text(_raw_entry("https://example.com:8443/path"))
         assert "Host: example.com:8443\r\n" in text
+
+    def test_schemeless_url_gets_unknown_host(self):
+        # no scheme -> empty netloc -> hostname is None
+        text = self._text(_raw_entry("example.com/path"))
+        assert "Host: unknown-host\r\n" in text
 
     def test_missing_url_returns_none(self):
         entry = {"request": {"method": "GET", "url": "", "headers": [], "cookies": []}}
@@ -570,6 +617,11 @@ class TestCurlCommandBytes:
         assert result is not None
         return result.decode("utf-8")
 
+    def _argv(self, entry):
+        # flatten shell line continuations (removed by a real shell, kept by
+        # shlex), then split — this is the argv curl would receive
+        return shlex.split(self._cmd(entry).replace(" \\\n  ", " "))
+
     def test_get_no_x_flag(self):
         assert "-X" not in self._cmd(_curl_entry("https://example.com/"))
 
@@ -640,6 +692,48 @@ class TestCurlCommandBytes:
     def test_missing_url_returns_none(self):
         entry = {"request": {"method": "GET", "url": "", "headers": []}}
         assert _curl_command_bytes(entry) is None
+
+    def test_crlf_in_header_value_not_smuggled(self):
+        # shlex.quote makes the command shell-safe, but curl splits embedded
+        # CRLF in -H values into real header lines on the wire; every argv
+        # token the shell would pass to curl must therefore be CRLF-free.
+        entry = _curl_entry(
+            "https://example.com/",
+            headers=[{"name": "X-Evil", "value": "y\r\nInjected: 1"}],
+        )
+        argv = self._argv(entry)
+        assert all("\r" not in tok and "\n" not in tok for tok in argv)
+        # the header survives, with the line break neutralized
+        assert "X-Evil: y  Injected: 1" in argv
+
+    def test_crlf_in_header_name_not_smuggled(self):
+        entry = _curl_entry(
+            "https://example.com/",
+            headers=[{"name": "X-Base\r\nEvil: 1", "value": "y"}],
+        )
+        argv = self._argv(entry)
+        assert all("\r" not in tok and "\n" not in tok for tok in argv)
+
+    def test_crlf_in_method_not_smuggled(self):
+        # curl passes -X verbatim into the request line
+        entry = _curl_entry("https://example.com/", method="GE\r\nEvil: x")
+        argv = self._argv(entry)
+        assert all("\r" not in tok and "\n" not in tok for tok in argv)
+        assert "GE  EVIL: X" in argv
+
+    def test_crlf_in_url_not_smuggled(self):
+        entry = _curl_entry("https://example.com/a\r\nEvil: 1")
+        argv = self._argv(entry)
+        assert all("\r" not in tok and "\n" not in tok for tok in argv)
+
+    def test_nul_in_header_value_not_smuggled(self):
+        entry = _curl_entry(
+            "https://example.com/",
+            headers=[{"name": "X-Evil", "value": "y\x00z"}],
+        )
+        argv = self._argv(entry)
+        assert all("\x00" not in tok for tok in argv)
+        assert "X-Evil: y z" in argv
 
 
 # ---------------------------------------------------------------------------
@@ -733,6 +827,25 @@ class TestNormHost:
 
     def test_empty(self):
         assert _norm_host("") == ""
+
+    def test_invalid_ipv6_bracket_falls_back_to_raw(self):
+        # urlparse raises ValueError on a malformed bracket — the value is
+        # kept verbatim (it will simply never match a sane host)
+        assert _norm_host("http://[") == "http://["
+
+    def test_scheme_without_host_falls_back_to_raw(self):
+        assert _norm_host(":///x") == ":///x"
+
+    def test_entry_desc_type_tolerant(self):
+        assert _entry_desc("not-a-dict") == ""
+        assert _entry_desc({"request": {"url": "http://x"}}) == " [http://x]"
+
+        class _Boom(dict):
+            def get(self, *args, **kwargs):
+                raise RuntimeError("boom")
+
+        # a dict-like whose .get raises must not break the warning path
+        assert _entry_desc(_Boom()) == ""
 
 
 # ---------------------------------------------------------------------------
@@ -846,6 +959,14 @@ class TestAncestorIsFile:
         base.mkdir()
         _ancestor_is_file(base / "a" / "b" / "c.txt", base)
         assert list(base.iterdir()) == []
+
+    def test_path_outside_base_dir_returns_false(self, tmp_path):
+        base = tmp_path / "out"
+        base.mkdir()
+        other = tmp_path / "elsewhere"
+        other.mkdir()
+        # relative_to raises ValueError — treated as "no collision", never a crash
+        assert not _ancestor_is_file(other / "a" / "b.txt", base)
 
     def test_relative_base_dir(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

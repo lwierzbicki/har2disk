@@ -76,11 +76,14 @@
 - [x] NAME_MAX was enforced per character, not per byte — multibyte (CJK etc.) names >255 bytes hit `ENAMETOOLONG` and were lost in both default and `--timestamp-duplicates` modes — truncation is now byte-based (`_truncate_utf8`), including extension-appending and `_fit_stem`.
 - [x] `filenamify` truncation could leave a Windows-hostile trailing dot/space — tail is re-stripped after the byte cut.
 - [x] CRLF/NUL injection into `--requests` raw output from hostile HAR header/cookie values (request smuggling on replay) — `_sanitize_crlf` neutralizes CR/LF/NUL in method, version, path, header names/values, cookie names/values.
+- [x] CRLF injection into `--curl` output from hostile HAR header values/method (verified: curl 8.21 splits embedded CR/LF in `-X`/`-H` into real request lines on the wire; `shlex.quote` only made the command shell-safe) — `_curl_command_bytes` now runs `_sanitize_crlf` over method, URL, and header names/values (2026-10-09 audit).
 - [x] Undecodable bodies (invalid base64, lone surrogates) were skipped silently — now a `[WARN]` distinguishes them from absent bodies (responses always; request bodies when `--requests`/`--curl` active).
 - [x] Exit code was 0 even when every write failed — any write-path failure now exits 1 with a stderr summary (`--dry-run` likewise when a planned file would collide).
 
 ### Open items (2026-10 audit, not yet fixed)
 
+- [ ] **`--curl` drops cookies recorded only in `request.cookies`** — `--requests` synthesizes a `Cookie:` header when cookies are present and none is in `headers`, but the curl writer emits nothing, so HARs that separate cookies from headers replay unauthenticated (2026-10-09 audit). Consider `--cookie`/`-H 'Cookie: …'` synthesis mirroring the raw-request path.
+- [ ] **Binary request bodies are byte-mangled in `--curl` output** — `--data-raw` embeds the body via `body.decode("utf-8", errors="replace")`; base64-decoded binary uploads become U+FFFD garbage in the emitted command with no `[WARN]` (`_postdata_body_is_corrupt` only flags decode *failures*). Documented in README as a limitation; use `--requests` for byte-faithful binary bodies. Consider a `[WARN]` when the body is not valid UTF-8.
 - [ ] **Symlinked directories inside the output tree are followed** — a pre-seeded `out/host -> /elsewhere` symlink redirects writes outside `outdir`. Relevant when extracting an untrusted HAR into an existing directory. Consider `lstat`-based refusal or a `--no-symlinks` mode; at minimum keep in the threat-model docs.
 - [ ] **`--host host:port` ignores the port when matching** — `_norm_host` strips it, so `--host example.com:8080` also matches `example.com:9090`. Decide: honor the port when supplied, or drop the "host:port accepted" wording entirely.
 - [ ] **Root URL maps to `<host>/_/index.html`** (and `_.json` etc.) via the `filenamify("") → "_"` empty-segment placeholder. Web-mirror convention would use `<host>/index.html`. May be TS-mirror-inherited — decide and document.
@@ -97,7 +100,7 @@
 
 The test suite lives in `tests/`. All testable logic is in pure functions (no I/O side effects), making unit coverage straightforward. Integration tests use Click's `CliRunner` with a tmp directory — no subprocess needed.
 
-### Unit tests (`tests/unit/test_unit.py`) — 155 tests, all passing
+### Unit tests (`tests/unit/test_unit.py`) — 173 tests, all passing
 
 #### `filenamify()`
 - [x] Illegal chars (`<>:"/\\|?*`) are replaced with `_`
@@ -132,6 +135,7 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] `None` input → returns `None`
 - [x] Garbage string → returns `None`
 - [x] Empty string → returns `None`
+- [x] Out-of-range epoch (±1e30) and NaN → returns `None` (never raises)
 
 #### `convert_entry_as_file_path_format()`
 - [x] `text/html` + no extension → `dir/index.html`
@@ -148,6 +152,9 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] Base64-encoded body → decoded bytes
 - [x] Missing `text` field → `None`
 - [x] Invalid base64 → `None`
+- [x] Empty base64 text → `None` (absent body, not undecodable)
+- [x] Impossible base64 length (len % 4 == 1) → `None`
+- [x] Non-dict `content` reads as "not undecodable" (`_response_body_undecodable` never raises)
 
 #### `_request_body_from_postdata()`
 - [x] `text` field present → returns UTF-8 bytes
@@ -155,6 +162,8 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] `params` list → reconstructed as `application/x-www-form-urlencoded`
 - [x] Empty `params` list → `None`
 - [x] Neither `text` nor `params` → `None`
+- [x] Lone surrogate in `text`/param name → `None` (JSON-safe, never raises)
+- [x] Non-dict request/postData and bodyless postData read as "not corrupt" (`_postdata_body_is_corrupt` never raises)
 
 #### `_raw_request_bytes()`
 - [x] GET request → correct request line, headers, no body
@@ -164,6 +173,7 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] Cookies present and no `Cookie` header → injected
 - [x] `Cookie` header already in headers → not duplicated
 - [x] Non-default port preserved in injected `Host`
+- [x] Schemeless URL → `Host: unknown-host`
 - [x] Missing URL → `None`
 
 #### `_curl_command_bytes()`
@@ -173,6 +183,7 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] Pseudo-headers (`:authority`, `:method`) skipped
 - [x] `postData.text` present → `--data-raw` included
 - [x] Missing URL → `None`
+- [x] CR/LF in header names/values, method, URL, and NUL in values neutralized — every `shlex` argv token the shell would pass to curl is CRLF-free
 
 #### `_status_matches()`
 - [x] Exact 3-digit match (`200` matches `200`)
@@ -197,10 +208,10 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] `text/html`, `text/javascript`, `application/json` → False
 
 #### New helper coverage (post-audit)
-- [x] `_ancestor_is_file()` — direct/deep ancestor, no-collision, no-mutation, relative base
+- [x] `_ancestor_is_file()` — direct/deep ancestor, no-collision, no-mutation, relative base, path outside base dir
 - [x] `_fit_stem()` — truncation with reserve, last-component-only, never-empty
 - [x] `_b64decode_lenient()` — padded/unpadded/whitespace/invalid/empty (via `_response_bytes` + `_request_body_from_postdata`)
-- [x] `_norm_host()` — plain/www/uppercase/host:port/URL/empty
+- [x] `_norm_host()` — plain/www/uppercase/host:port/URL/empty; malformed IPv6 bracket and scheme-without-host fall back to the raw value (never raise)
 - [x] `_safe_port()` — out-of-range port dropped (via `humanize_url_py` + `_raw_request_bytes`)
 - [x] `filenamify()` — bidi/zero-width/BOM format chars stripped
 - [x] `_mime_matches()` — pattern parameters stripped before matching
@@ -213,7 +224,7 @@ The test suite lives in `tests/`. All testable logic is in pure functions (no I/
 - [x] `_raw_request_bytes()` — CRLF/NUL sanitized in header values, cookie values, method, and httpVersion; URL path CRLF pinned (urlsplit already strips it)
 - [x] `_curl_command_bytes()` — GET-with-body keeps `-X GET` explicit next to `--data-raw`
 
-### Integration tests (`tests/integration/test_integration.py`) — 69 tests, all passing
+### Integration tests (`tests/integration/test_integration.py`) — 79 tests, all passing
 
 Uses `click.testing.CliRunner` + `tmp_path` fixture. Each test builds a minimal in-memory HAR dict and writes it to a temp file.
 
@@ -243,7 +254,12 @@ Uses `click.testing.CliRunner` + `tmp_path` fixture. Each test builds a minimal 
 - [x] **Malformed entries** — non-dict entry/request/headers skipped with `[WARN]`, rest extracted
 - [x] **Out-of-range port** — entry extracted, port dropped
 - [x] **String status** — `"200"` matches `--status 200`
+- [x] **Non-numeric status** — `"abc"` coerces to 0; without `--status` the entry is still written
 - [x] **Unpadded base64 body** — decoded and written
+- [x] **HAR structure** — `{"log": 5}` and non-list `entries` exit 1 with a clean `log.entries` message; undecodable (non-UTF-8) HAR bytes exit 1 with "Failed to read HAR"
+- [x] **Unparseable `startedDateTime` + `--timestamp-duplicates`** — `[WARN]` on stderr, wall-clock suffix used
+- [x] **Dotfile URL + `--timestamp-duplicates`** — leading dot stripped by `filenamify`, suffix inserted before the MIME-derived extension
+- [x] **Write-path races** — `NotADirectoryError` from `mkdir`, `OSError`/`IsADirectoryError` from `write_bytes` (post-pre-check) all soft-fail with `[WARN]` and exit 1
 - [x] **Long names + `--timestamp-duplicates`** — all files written, names ≤ 255 chars
 - [x] **Undecodable bodies warn** — invalid base64 and lone-surrogate bodies emit `[WARN]`; absent bodies stay silent
 - [x] **Corrupt postData warns with `--requests`** — raw request still written (without body)

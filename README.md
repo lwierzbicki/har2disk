@@ -116,7 +116,7 @@ With `--requests`: raw HTTP request files are written to `<outdir>_requests/` at
 - Header names/values, cookie names/values, method, HTTP version, and request path are CRLF/NUL-sanitized so a hostile HAR cannot smuggle extra request lines into the raw output
 - HTTP/2 entries are rendered as HTTP/1.1-style text (pseudo-headers like `:authority` are dropped); the body is appended but `Content-Length` is only present if the HAR recorded it
 
-With `--curl`: curl command files are written to `<outdir>_curl/` at the same relative paths. Emitted commands are quoted for POSIX shells (`sh`/`bash`/`zsh`) — do not paste them into `cmd.exe` or PowerShell unmodified.
+With `--curl`: curl command files are written to `<outdir>_curl/` at the same relative paths. Emitted commands are quoted for POSIX shells (`sh`/`bash`/`zsh`) — do not paste them into `cmd.exe` or PowerShell unmodified. Method, URL, and header names/values are CRLF/NUL-sanitized like the raw-request output, so a hostile HAR cannot smuggle extra headers or request-line content when the command is replayed. Request bodies are embedded as text via `--data-raw`; binary (base64) bodies are byte-mangled in the command — use `--requests` for byte-faithful replay of binary bodies.
 
 Note: `--requests`/`--curl` need a named output directory (`-o .` or `-o /` cannot derive a sibling name and exit with an error).
 
@@ -158,7 +158,7 @@ make build      # sdist + wheel
 make test       # or: pytest
 ```
 
-224 tests (155 unit, 69 integration), coverage ≥ 80% on core logic.
+252 tests (173 unit, 79 integration), coverage ≥ 80% enforced on core logic (currently 99%).
 
 ## License
 

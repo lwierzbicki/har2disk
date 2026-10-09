@@ -54,7 +54,9 @@ script.
 - `_curl_command_bytes()` — serializes a HAR request object to a `curl` shell
   command (decodes base64 postData, reconstructs params-only bodies, keeps
   `-X METHOD` explicit whenever a body is present so GET-with-body is not
-  flipped to POST)
+  flipped to POST; method, URL, and header names/values are CRLF/NUL-sanitized
+  like the raw-request path — `shlex.quote` only covers shell safety, but curl
+  splits embedded CR/LF in `-X`/`-H` into extra request lines on the wire)
 - `_request_body_from_postdata()` — reconstructs a request body from
   postData.text or postData.params
 - `_postdata_body_is_corrupt()` — True when postData should yield a body but
@@ -95,7 +97,8 @@ script.
   mid-character) and re-strip ` ./` tails afterward
 - Raw request output is CRLF/NUL-sanitized (`_sanitize_crlf`) in every
   HAR-sourced field — a hostile capture cannot inject extra header lines; the
-  curl path is safe via `shlex.quote` (POSIX shells only)
+  curl path applies the same sanitization (shell safety via `shlex.quote`,
+  POSIX shells only, wire safety via `_sanitize_crlf`)
 - Undecodable bodies warn: a response body that exists but fails to decode
   (invalid base64, lone surrogates) emits `[WARN] ... Undecodable response
   body` and is skipped; the same applies to corrupt postData when

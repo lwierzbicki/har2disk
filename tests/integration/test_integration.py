@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -128,6 +130,29 @@ class TestDuplicateHandling:
         assert len(files) == 2
         names = {f.name for f in files}
         assert any("_1.css" in n for n in names)
+
+    def test_unparseable_started_warns_and_uses_wallclock(self, tmp_path):
+        entry = make_entry(
+            "https://example.com/page.html",
+            started="not-a-date",
+        )
+        result, out = run_cli(tmp_path, make_har([entry]), "--timestamp-duplicates")
+        assert result.exit_code == 0
+        assert "[WARN]" in result.output
+        assert "Unparseable startedDateTime" in result.output
+        # wall-clock fallback still produces a valid microsecond suffix
+        files = list((out / "example.com").glob("page_*.html"))
+        assert len(files) == 1
+
+    def test_dotfile_leading_dot_stripped_when_timestamped(self, tmp_path):
+        # filenamify strips the leading dot (Windows-hostile), so ".env"
+        # becomes "env" and then gains ".txt" from the MIME map; the suffix
+        # is inserted before the extension
+        entry = make_entry("https://example.com/.env", mime="text/plain", body="X=1")
+        result, out = run_cli(tmp_path, make_har([entry]), "--timestamp-duplicates")
+        assert result.exit_code == 0
+        files = list((out / "example.com").glob("env_*.txt"))
+        assert len(files) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -344,6 +369,34 @@ class TestInvalidHar:
         result, _out = run_cli(tmp_path, make_har([]))
         assert "No entries" in result.output
 
+    def test_log_not_dict_clean_error(self, tmp_path):
+        runner = CliRunner()
+        har_file = tmp_path / "bad.har"
+        har_file.write_text(json.dumps({"log": 5}), encoding="utf-8")
+        out = tmp_path / "out"
+        result = runner.invoke(cli, ["-i", str(har_file), "-o", str(out)])
+        assert result.exit_code != 0
+        assert "log.entries" in result.output
+
+    def test_entries_not_list_clean_error(self, tmp_path):
+        runner = CliRunner()
+        har_file = tmp_path / "bad.har"
+        har_file.write_text(json.dumps({"log": {"entries": 5}}), encoding="utf-8")
+        out = tmp_path / "out"
+        result = runner.invoke(cli, ["-i", str(har_file), "-o", str(out)])
+        assert result.exit_code != 0
+        assert "log.entries" in result.output
+
+    def test_undecodable_har_bytes_clean_error(self, tmp_path):
+        # not valid UTF-8 -> read failure must be a clean ClickException
+        runner = CliRunner()
+        har_file = tmp_path / "bad.har"
+        har_file.write_bytes(b"\xff\xfe\x00broken")
+        out = tmp_path / "out"
+        result = runner.invoke(cli, ["-i", str(har_file), "-o", str(out)])
+        assert result.exit_code != 0
+        assert "Failed to read HAR" in result.output
+
 
 # ---------------------------------------------------------------------------
 # Entry edge cases
@@ -556,6 +609,57 @@ class TestFilesystemRobustness:
 
 
 # ---------------------------------------------------------------------------
+# Write-path race conditions (mkdir/write failing after the read-only pre-checks)
+# ---------------------------------------------------------------------------
+
+
+class TestWritePathRaces:
+    """Simulate failures that only strike between the collision pre-checks and
+    the actual mkdir/write — the handlers must soft-fail, never abort the run."""
+
+    def test_mkdir_notadir_race_soft_fails(self, tmp_path, monkeypatch):
+        real_mkdir = Path.mkdir
+
+        def boom(self, *args, **kwargs):
+            if "example.com" in self.parts:
+                raise NotADirectoryError("ancestor became a file")
+            return real_mkdir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", boom)
+        result, _out = run_cli(tmp_path, make_har([make_entry()]))
+        assert result.exit_code == 1
+        assert "is a file" in result.output
+        assert "Wrote 0 file" in result.output
+
+    def test_write_oserror_soft_fails(self, tmp_path, monkeypatch):
+        real_write = Path.write_bytes
+
+        def boom(self, data):
+            if "example.com" in self.parts:
+                raise OSError("disk full")
+            return real_write(self, data)
+
+        monkeypatch.setattr(Path, "write_bytes", boom)
+        result, _out = run_cli(tmp_path, make_har([make_entry()]))
+        assert result.exit_code == 1
+        assert "Failed to write" in result.output
+        assert "Wrote 0 file" in result.output
+
+    def test_write_isadir_soft_fails(self, tmp_path, monkeypatch):
+        real_write = Path.write_bytes
+
+        def boom(self, data):
+            if "example.com" in self.parts:
+                raise IsADirectoryError("target became a directory")
+            return real_write(self, data)
+
+        monkeypatch.setattr(Path, "write_bytes", boom)
+        result, _out = run_cli(tmp_path, make_har([make_entry()]))
+        assert result.exit_code == 1
+        assert "tried to write to directory" in result.output
+
+
+# ---------------------------------------------------------------------------
 # Multibyte (non-ASCII) long names fit NAME_MAX in bytes
 # ---------------------------------------------------------------------------
 
@@ -613,6 +717,22 @@ class TestReplayFidelity:
         assert result.exit_code == 0
         raw = (tmp_path / "out_requests" / "example.com" / "x" / "index.html").read_bytes()
         assert b"\r\nInjected: 1" not in raw
+
+    def test_curl_crlf_not_smuggled(self, tmp_path):
+        # Executing the emitted curl command passes -H values verbatim; curl
+        # splits embedded CRLF into real header lines on the wire, so the
+        # command must not carry hostile line breaks into any argv token.
+        entry = make_entry(
+            "https://example.com/x",
+            headers=[{"name": "X-Evil", "value": "y\r\nInjected: 1"}],
+        )
+        result, _out = run_cli(tmp_path, make_har([entry]), "--curl")
+        assert result.exit_code == 0
+        cmd_file = tmp_path / "out_curl" / "example.com" / "x" / "index.html"
+        cmd = cmd_file.read_text(encoding="utf-8")
+        argv = shlex.split(cmd.replace(" \\\n  ", " "))
+        assert all("\r" not in tok and "\n" not in tok for tok in argv)
+        assert "X-Evil: y  Injected: 1" in argv
 
 
 # ---------------------------------------------------------------------------
@@ -846,6 +966,14 @@ class TestStatusCoercion:
         entry = make_entry("https://example.com/ok.css", mime="text/css", body="ok")
         entry["response"]["status"] = "200"
         result, out = run_cli(tmp_path, make_har([entry]), "--status", "200")
+        assert result.exit_code == 0
+        assert (out / "example.com" / "ok.css").exists()
+
+    def test_non_numeric_status_still_written(self, tmp_path):
+        # status "abc" coerces to 0; with no --status filter the entry is kept
+        entry = make_entry("https://example.com/ok.css", mime="text/css", body="ok")
+        entry["response"]["status"] = "abc"
+        result, out = run_cli(tmp_path, make_har([entry]))
         assert result.exit_code == 0
         assert (out / "example.com" / "ok.css").exists()
 
