@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# har2disk exec shim — symlink onto PATH (ln -s "$PWD/har2disk" ~/.local/bin/).
+# Prefers the repo-local .venv when present; otherwise falls back to any
+# python3 with the sole runtime dependency (click) available, running the
+# packaged CLI from src/ without requiring an install.
+set -euo pipefail
+
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+
+py="$here/.venv/bin/python"
+[[ -x "$py" ]] || py="python3"
+
+exec "$py" -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from har2disk.cli import cli; cli()' "$here/src" "$@"
