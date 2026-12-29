@@ -13,7 +13,13 @@ Pull a HAR capture from Chrome DevTools, Burp Suite, Caido, or any other proxy a
 
 ## Installation
 
-As a package (puts a `har2disk` command on your PATH):
+From PyPI (puts a `har2disk` command on your PATH):
+
+```bash
+pipx install har2disk   # or: pip install har2disk
+```
+
+From a checkout:
 
 ```bash
 pip install .
@@ -158,14 +164,18 @@ make build      # sdist + wheel
 make test       # or: pytest
 ```
 
-252 tests (173 unit, 79 integration), coverage ≥ 80% enforced on core logic (currently 99%).
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+253 tests (173 unit, 80 integration), coverage ≥ 80% enforced on core logic (currently 99%).
 
 ## Development notes
 
 - Architecture and design decisions: see `NOTES.md`
 - Roadmap and known limitations: see `TODO.md`
 - CI runs the suite on Python 3.11–3.13 via GitHub Actions
+
+## Philosophy
+
+har2disk is an opinionated, open-source (not open-contribution) project, so external pull requests and suggested code patches or implementations are not needed or accepted (pull requests are restricted to the maintainer). What genuinely helps is opening an [Issue](https://github.com/lwierzbicki/har2disk/issues) with clear bug reports and reproduction steps, test cases, real-world diagnostics (including `har2disk --version`, the tool that produced the HAR, and a redacted HAR that reproduces the problem), or feature and design directions. Security problems go through [SECURITY.md](SECURITY.md) instead.
+
+## License
+
+[MIT](LICENSE) © 2026 Lukasz Wierzbicki

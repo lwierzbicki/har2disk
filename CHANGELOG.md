@@ -6,8 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
+First release on PyPI.
+
 ### Fixed
 
+- A target path over `PATH_MAX` no longer aborts the run with an uncaught
+  `OSError` on Python 3.11–3.13, where `Path.exists()` raises `ENAMETOOLONG`
+  instead of returning `False`. The entry is skipped with a
+  `[WARN] Failed to inspect target path` line, like every other per-entry
+  filesystem failure.
 - **Security:** `--curl` output no longer passes hostile CR/LF/NUL through to
   the emitted command. `shlex.quote` made the command shell-safe, but curl
   passes `-X` and `-H` values through verbatim and splits embedded CR/LF into
@@ -16,6 +25,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Method, URL, and header names/values in `--curl` output are now sanitized
   with the same `_sanitize_crlf` defense the `--requests` path already had.
   Valid header values (which never contain CR/LF) are emitted unchanged.
+
+### Changed
+
+- Contributions are issues-only: `CONTRIBUTING.md` and the README Philosophy
+  section replace the pull-request guide. The `LICENSE` copyright holder is
+  written `Lukasz Wierzbicki`.
 
 ## [0.3.0] - 2026-10-05
 

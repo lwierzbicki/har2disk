@@ -591,6 +591,20 @@ class TestFilesystemRobustness:
         assert isinstance(result.exception, SystemExit)
         assert "[WARN]" in result.output
 
+    def test_precheck_oserror_soft_fails(self, tmp_path, monkeypatch):
+        # Before Python 3.14, Path.exists() raises ENAMETOOLONG for a path over
+        # PATH_MAX instead of returning False; simulate that on every version.
+        def boom(self, *args, **kwargs):
+            raise OSError(36, "File name too long")
+
+        monkeypatch.setattr(Path, "exists", boom)
+        har_file = tmp_path / "t.har"
+        har_file.write_text(json.dumps(make_har([make_entry()])), encoding="utf-8")
+        result = CliRunner().invoke(cli, ["-i", str(har_file), "-o", str(tmp_path / "out")])
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "[WARN] Failed to inspect target path" in result.output
+
     @pytest.mark.skipif(
         getattr(os, "geteuid", lambda: -1)() == 0,
         reason="root ignores directory write permissions",

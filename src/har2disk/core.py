@@ -30,7 +30,7 @@ from urllib.parse import ParseResult, unquote, urlencode, urlparse
 
 import click
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 # A HAR entry / request / postData object as parsed from JSON.
 Entry = dict[str, Any]
@@ -787,14 +787,27 @@ def extract_har_to_disk(
                     click.echo(str(final_path.relative_to(base_dir)).replace("\\", "/"))
 
                 # --- collision pre-checks (read-only; keep --dry-run counts honest) ---
-                if _ancestor_is_file(final_path, base_dir):
+                try:
+                    ancestor_is_file = _ancestor_is_file(final_path, base_dir)
+                    target_is_dir = final_path.exists() and final_path.is_dir()
+                except OSError as e:
+                    # Before Python 3.14, Path.exists()/is_dir() raise for errors
+                    # such as a path over PATH_MAX (ENAMETOOLONG) instead of
+                    # returning False — never abort the run on a single entry.
+                    click.echo(
+                        f"[WARN] Failed to inspect target path for {rel_path_str}: {e}",
+                        err=True,
+                    )
+                    failed += 1
+                    continue
+                if ancestor_is_file:
                     click.echo(
                         f"[WARN] Skipping {rel_path_str}: an ancestor of '{final_path.parent}' is a file",
                         err=True,
                     )
                     failed += 1
                     continue
-                if final_path.exists() and final_path.is_dir():
+                if target_is_dir:
                     click.echo(
                         f"[WARN] Skipping {rel_path_str}: target path '{final_path}' is a directory",
                         err=True,
